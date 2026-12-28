@@ -1,0 +1,6 @@
+{
+  "name": "NavaPay",
+  "description": "Instant UPI payments, money transfers, mobile and DTH recharges, and utility bill management with linked accounts and transaction history.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

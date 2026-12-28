@@ -1,0 +1,426 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---- Global Hardened Primitives ----
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && (
+        request.auth.token.email_verified == true ||
+        (request.auth.token.firebase.sign_in_provider == 'phone' &&
+          'phone_number' in request.auth.token &&
+          request.auth.token.phone_number is string &&
+          request.auth.token.phone_number.size() >= 8)
+      );
+    }
+
+    function isOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    function hasParentUser(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId));
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidNumberRange(val, minVal, maxVal) {
+      return (val is int || val is float) && val >= minVal && val <= maxVal;
+    }
+
+    function isValidDateString(val) {
+      return val is string && val.size() == 10 && val.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    // ---- Validation Blueprints (Anti-Update-Gap) ----
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+        'userId', 'displayName', 'email', 'upiId', 'walletBalance',
+        'upiPinHash', 'defaultBankId', 'cashbackEarned', 'isSeeded',
+        'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'userId', 'displayName', 'email', 'phone', 'upiId', 'walletBalance',
+        'upiPinHash', 'defaultBankId', 'cashbackEarned', 'isSeeded',
+        'createdAt', 'updatedAt'
+      ]) &&
+      data.userId is string && data.userId == userId && data.userId == request.auth.uid &&
+      isValidString(data.displayName, 1, 80) &&
+      isValidString(data.email, 3, 120) &&
+      (!('phone' in data) || isValidString(data.phone, 0, 20)) &&
+      isValidString(data.upiId, 3, 64) && data.upiId.matches('^[a-zA-Z0-9._\\-]+@[a-zA-Z0-9]+$') &&
+      isValidNumberRange(data.walletBalance, 0, 10000000) &&
+      isValidString(data.upiPinHash, 8, 64) && data.upiPinHash.matches('^[a-f0-9]+$') &&
+      isValidString(data.defaultBankId, 0, 64) &&
+      isValidNumberRange(data.cashbackEarned, 0, 1000000) &&
+      data.isSeeded is bool &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidBankAccount(data, userId) {
+      return data.keys().hasAll([
+        'userId', 'bankName', 'accountMasked', 'ifsc', 'accountType',
+        'balance', 'upiHandle', 'isPrimary', 'accentColor',
+        'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'userId', 'bankName', 'accountMasked', 'ifsc', 'accountType',
+        'balance', 'upiHandle', 'isPrimary', 'accentColor',
+        'createdAt', 'updatedAt'
+      ]) &&
+      data.userId is string && data.userId == userId && data.userId == request.auth.uid &&
+      isValidString(data.bankName, 2, 60) &&
+      isValidString(data.accountMasked, 4, 24) &&
+      isValidString(data.ifsc, 11, 11) && data.ifsc.matches('^[A-Z]{4}0[A-Z0-9]{6}$') &&
+      data.accountType in ['savings', 'current'] &&
+      isValidNumberRange(data.balance, 0, 50000000) &&
+      isValidString(data.upiHandle, 3, 64) &&
+      data.isPrimary is bool &&
+      isValidString(data.accentColor, 4, 16) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidContact(data, userId) {
+      return data.keys().hasAll([
+        'userId', 'name', 'phone', 'upiId', 'bankName', 'ifsc',
+        'accountMasked', 'transferType', 'initials', 'isFavorite', 'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'userId', 'name', 'phone', 'upiId', 'bankName', 'ifsc',
+        'accountMasked', 'transferType', 'initials', 'isFavorite', 'createdAt'
+      ]) &&
+      data.userId is string && data.userId == userId && data.userId == request.auth.uid &&
+      isValidString(data.name, 1, 60) &&
+      isValidString(data.phone, 0, 15) &&
+      isValidString(data.upiId, 0, 64) &&
+      isValidString(data.bankName, 0, 60) &&
+      isValidString(data.ifsc, 0, 11) &&
+      isValidString(data.accountMasked, 0, 24) &&
+      data.transferType in ['upi', 'mobile', 'bank'] &&
+      isValidString(data.initials, 1, 3) &&
+      data.isFavorite is bool &&
+      data.createdAt is timestamp;
+    }
+
+    function isValidBiller(data, userId) {
+      return data.keys().hasAll([
+        'userId', 'category', 'providerName', 'nickname', 'consumerNumber',
+        'operatorCircle', 'dueAmount', 'dueDate', 'billStatus', 'autoPay',
+        'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'userId', 'category', 'providerName', 'nickname', 'consumerNumber',
+        'operatorCircle', 'dueAmount', 'dueDate', 'billStatus', 'autoPay',
+        'createdAt', 'updatedAt'
+      ]) &&
+      data.userId is string && data.userId == userId && data.userId == request.auth.uid &&
+      data.category in [
+        'mobile', 'dth', 'electricity', 'broadband', 'water',
+        'gas', 'fastag', 'credit_card', 'insurance', 'rent'
+      ] &&
+      isValidString(data.providerName, 2, 60) &&
+      isValidString(data.nickname, 1, 40) &&
+      isValidString(data.consumerNumber, 3, 40) &&
+      isValidString(data.operatorCircle, 0, 40) &&
+      isValidNumberRange(data.dueAmount, 0, 500000) &&
+      isValidDateString(data.dueDate) &&
+      data.billStatus in ['paid', 'due', 'overdue'] &&
+      data.autoPay is bool &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidTransaction(data, userId) {
+      return data.keys().hasAll([
+        'userId', 'txType', 'direction', 'category', 'title', 'subtitle',
+        'counterparty', 'upiId', 'amount', 'cashback', 'status',
+        'paymentMethod', 'sourceAccountId', 'utr', 'note', 'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'userId', 'txType', 'direction', 'category', 'title', 'subtitle',
+        'counterparty', 'upiId', 'amount', 'cashback', 'status',
+        'paymentMethod', 'sourceAccountId', 'utr', 'note', 'createdAt'
+      ]) &&
+      data.userId is string && data.userId == userId && data.userId == request.auth.uid &&
+      data.txType in [
+        'upi_send', 'upi_receive', 'mobile_recharge', 'dth_recharge',
+        'utility_bill', 'wallet_topup', 'self_transfer', 'bank_transfer'
+      ] &&
+      data.direction in ['debit', 'credit'] &&
+      data.category in [
+        'transfer', 'mobile', 'dth', 'electricity', 'broadband', 'water',
+        'gas', 'fastag', 'credit_card', 'insurance', 'rent', 'wallet', 'cashback'
+      ] &&
+      isValidString(data.title, 1, 80) &&
+      isValidString(data.subtitle, 0, 100) &&
+      isValidString(data.counterparty, 1, 80) &&
+      isValidString(data.upiId, 0, 64) &&
+      isValidNumberRange(data.amount, 0.01, 5000000) &&
+      isValidNumberRange(data.cashback, 0, 5000) &&
+      data.status in ['completed', 'pending', 'failed'] &&
+      isValidString(data.paymentMethod, 2, 60) &&
+      isValidString(data.sourceAccountId, 1, 64) &&
+      isValidString(data.utr, 6, 32) && data.utr.matches('^[A-Z0-9]+$') &&
+      isValidString(data.note, 0, 120) &&
+      data.createdAt is timestamp;
+    }
+
+    function isValidBillReminder(data, userId) {
+      return data.keys().hasAll([
+        'userId', 'billerId', 'title', 'amount', 'dueDate',
+        'frequency', 'enabled', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'userId', 'billerId', 'title', 'amount', 'dueDate',
+        'frequency', 'enabled', 'createdAt', 'updatedAt'
+      ]) &&
+      data.userId is string && data.userId == userId && data.userId == request.auth.uid &&
+      isValidId(data.billerId) &&
+      isValidString(data.title, 1, 60) &&
+      isValidNumberRange(data.amount, 0, 500000) &&
+      isValidDateString(data.dueDate) &&
+      data.frequency in ['monthly', 'quarterly', 'one_time'] &&
+      data.enabled is bool &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidDebitCard(data, userId) {
+      return data.keys().hasAll([
+        'userId', 'bankAccountId', 'bankName', 'cardHolderName', 'cardMasked',
+        'last4', 'expiry', 'network', 'pinHash', 'dailyLimit',
+        'isFrozen', 'onlineEnabled', 'contactlessEnabled', 'accentColor',
+        'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'userId', 'bankAccountId', 'bankName', 'ifsc', 'branchName',
+        'cardHolderName', 'cardMasked', 'last4', 'expiry', 'network',
+        'pinHash', 'dailyLimit', 'isFrozen', 'onlineEnabled',
+        'contactlessEnabled', 'accentColor', 'createdAt', 'updatedAt'
+      ]) &&
+      data.userId is string && data.userId == userId && data.userId == request.auth.uid &&
+      isValidId(data.bankAccountId) &&
+      isValidString(data.bankName, 2, 60) &&
+      (!('ifsc' in data) || (isValidString(data.ifsc, 11, 11) && data.ifsc.matches('^[A-Z]{4}0[A-Z0-9]{6}$'))) &&
+      (!('branchName' in data) || isValidString(data.branchName, 0, 80)) &&
+      isValidString(data.cardHolderName, 2, 60) &&
+      isValidString(data.cardMasked, 4, 24) &&
+      isValidString(data.last4, 4, 4) && data.last4.matches('^[0-9]{4}$') &&
+      isValidString(data.expiry, 5, 5) && data.expiry.matches('^(0[1-9]|1[0-2])\\/[0-9]{2}$') &&
+      data.network in ['rupay', 'visa', 'mastercard'] &&
+      isValidString(data.pinHash, 8, 64) && data.pinHash.matches('^[a-f0-9]+$') &&
+      isValidNumberRange(data.dailyLimit, 500, 500000) &&
+      data.isFrozen is bool &&
+      data.onlineEnabled is bool &&
+      data.contactlessEnabled is bool &&
+      isValidString(data.accentColor, 4, 16) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    // ---- User Profile (Strict PII Owner Isolation) ----
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly(['walletBalance', 'cashbackEarned', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'upiId', 'upiPinHash', 'defaultBankId', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['isSeeded', 'defaultBankId', 'updatedAt'])
+        );
+
+      allow delete: if false;
+
+      // ---- Linked Bank Accounts ----
+      match /bankAccounts/{accountId} {
+        allow get: if isValidId(userId) && isValidId(accountId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().userId == request.auth.uid;
+
+        allow create: if isValidId(userId) && isValidId(accountId) &&
+          isOwner(userId) &&
+          isValidBankAccount(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          hasParentUser(userId);
+
+        allow update: if isValidId(userId) && isValidId(accountId) &&
+          isOwner(userId) &&
+          isValidBankAccount(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['balance', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['isPrimary', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['upiHandle', 'accentColor', 'updatedAt'])
+          );
+
+        allow delete: if isValidId(userId) && isValidId(accountId) &&
+          isOwner(userId) && existing().userId == request.auth.uid;
+      }
+
+      // ---- Linked Debit Cards (Hashed PIN, Masked Number Only) ----
+      match /debitCards/{cardId} {
+        allow get: if isValidId(userId) && isValidId(cardId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().userId == request.auth.uid;
+
+        allow create: if isValidId(userId) && isValidId(cardId) &&
+          isOwner(userId) &&
+          isValidDebitCard(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          hasParentUser(userId) &&
+          existsAfter(/databases/$(database)/documents/users/$(userId)/bankAccounts/$(incoming().bankAccountId));
+
+        allow update: if isValidId(userId) && isValidId(cardId) &&
+          isOwner(userId) &&
+          isValidDebitCard(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().bankAccountId == existing().bankAccountId &&
+          incoming().last4 == existing().last4 &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['pinHash', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['isFrozen', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['dailyLimit', 'onlineEnabled', 'contactlessEnabled', 'updatedAt'])
+          );
+
+        allow delete: if isValidId(userId) && isValidId(cardId) &&
+          isOwner(userId) && existing().userId == request.auth.uid;
+      }
+
+      // ---- Saved Contacts / Beneficiaries ----
+      match /contacts/{contactId} {
+        allow get: if isValidId(userId) && isValidId(contactId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().userId == request.auth.uid;
+
+        allow create: if isValidId(userId) && isValidId(contactId) &&
+          isOwner(userId) &&
+          isValidContact(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          hasParentUser(userId);
+
+        allow update: if isValidId(userId) && isValidId(contactId) &&
+          isOwner(userId) &&
+          isValidContact(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['isFavorite']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'upiId', 'bankName', 'ifsc', 'accountMasked', 'initials'])
+          );
+
+        allow delete: if isValidId(userId) && isValidId(contactId) &&
+          isOwner(userId) && existing().userId == request.auth.uid;
+      }
+
+      // ---- Saved Billers (Mobile, DTH, TV & Utilities) ----
+      match /billers/{billerId} {
+        allow get: if isValidId(userId) && isValidId(billerId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().userId == request.auth.uid;
+
+        allow create: if isValidId(userId) && isValidId(billerId) &&
+          isOwner(userId) &&
+          isValidBiller(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          hasParentUser(userId);
+
+        allow update: if isValidId(userId) && isValidId(billerId) &&
+          isOwner(userId) &&
+          isValidBiller(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['dueAmount', 'dueDate', 'billStatus', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['autoPay', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['nickname', 'operatorCircle', 'updatedAt'])
+          );
+
+        allow delete: if isValidId(userId) && isValidId(billerId) &&
+          isOwner(userId) && existing().userId == request.auth.uid;
+      }
+
+      // ---- Transaction Ledger (Immutable Create-Only Receipts) ----
+      match /transactions/{txId} {
+        allow get: if isValidId(userId) && isValidId(txId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().userId == request.auth.uid;
+
+        allow create: if isValidId(userId) && isValidId(txId) &&
+          isOwner(userId) &&
+          isValidTransaction(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          hasParentUser(userId);
+
+        allow update: if false;
+        allow delete: if false;
+      }
+
+      // ---- Bill Reminders ----
+      match /reminders/{reminderId} {
+        allow get: if isValidId(userId) && isValidId(reminderId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().userId == request.auth.uid;
+
+        allow create: if isValidId(userId) && isValidId(reminderId) &&
+          isOwner(userId) &&
+          isValidBillReminder(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          hasParentUser(userId) &&
+          exists(/databases/$(database)/documents/users/$(userId)/billers/$(incoming().billerId));
+
+        allow update: if isValidId(userId) && isValidId(reminderId) &&
+          isOwner(userId) &&
+          isValidBillReminder(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().billerId == existing().billerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['enabled', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'amount', 'dueDate', 'frequency', 'updatedAt'])
+          );
+
+        allow delete: if isValidId(userId) && isValidId(reminderId) &&
+          isOwner(userId) && existing().userId == request.auth.uid;
+      }
+    }
+  }
+}
