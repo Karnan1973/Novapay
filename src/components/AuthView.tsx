@@ -52,6 +52,8 @@ export function AuthView() {
   const [error, setError] = useState<string | null>(null);
   const [resendTimer, setResendTimer] = useState(0);
   const [webOtpStatus, setWebOtpStatus] = useState<string | null>(null);
+  const [recaptchaMode, setRecaptchaMode] = useState<'invisible' | 'normal'>('invisible');
+  const [showSmsHelp, setShowSmsHelp] = useState(false);
   const phoneInputRef = useRef<HTMLInputElement>(null);
   const otpInputRef = useRef<HTMLInputElement>(null);
 
@@ -101,7 +103,7 @@ export function AuthView() {
     };
   }, [phoneOtpSentTo]);
 
-  const handleSendOtp = async (e: FormEvent) => {
+  const handleSendOtp = async (e: FormEvent, modeOverride?: 'invisible' | 'normal') => {
     e.preventDefault();
     setError(null);
     const digits = mobile.replace(/\D/g, '');
@@ -114,12 +116,17 @@ export function AuthView() {
       return;
     }
     const e164 = `${countryCode}${digits}`;
+    const mode = modeOverride ?? recaptchaMode;
     try {
-      await sendPhoneOtp(e164, RECAPTCHA_CONTAINER_ID);
+      await sendPhoneOtp(e164, RECAPTCHA_CONTAINER_ID, mode);
       setOtp('');
       setResendTimer(30);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to send SMS OTP.');
+      const message = err instanceof Error ? err.message : 'Failed to send SMS OTP.';
+      setError(message);
+      if (mode === 'invisible' && message.toLowerCase().includes('recaptcha')) {
+        setRecaptchaMode('normal');
+      }
     }
   };
 
@@ -127,7 +134,7 @@ export function AuthView() {
     if (resendTimer > 0 || !phoneOtpSentTo) return;
     setError(null);
     try {
-      await sendPhoneOtp(phoneOtpSentTo, RECAPTCHA_CONTAINER_ID);
+      await sendPhoneOtp(phoneOtpSentTo, RECAPTCHA_CONTAINER_ID, recaptchaMode);
       setOtp('');
       setResendTimer(30);
     } catch (err) {
@@ -366,12 +373,29 @@ export function AuthView() {
                         {sendingOtp ? (
                           <>
                             <Loader2 className="h-4 w-4 animate-spin" />
-                            Sending SMS OTP…
+                            {recaptchaMode === 'normal' ? 'Complete checkbox below…' : 'Sending SMS OTP…'}
                           </>
                         ) : (
                           'Send OTP via SMS'
                         )}
                       </button>
+
+                      <div className="flex items-center justify-between text-[11px] text-slate-500">
+                        <span>
+                          {recaptchaMode === 'normal'
+                            ? 'Checkbox verification active'
+                            : 'SMS not sending or stuck?'}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setRecaptchaMode((prev) => (prev === 'invisible' ? 'normal' : 'invisible'))
+                          }
+                          className="font-semibold text-[#5B21B6] hover:text-[#4C1D95] underline cursor-pointer"
+                        >
+                          {recaptchaMode === 'normal' ? 'Use invisible reCAPTCHA' : 'Use checkbox reCAPTCHA'}
+                        </button>
+                      </div>
                     </form>
                   ) : (
                     <form onSubmit={(e) => void handleVerifyOtp(e)} className="space-y-4">
@@ -441,22 +465,73 @@ export function AuthView() {
                         )}
                       </button>
 
-                      <div className="flex items-center justify-between text-xs pt-1">
-                        <span className="text-slate-500">Didn&apos;t receive SMS?</span>
-                        <button
-                          type="button"
-                          disabled={resendTimer > 0 || sendingOtp}
-                          onClick={() => void handleResendOtp()}
-                          className="font-semibold text-[#5B21B6] hover:text-[#4C1D95] disabled:text-slate-400 cursor-pointer disabled:cursor-not-allowed"
-                        >
-                          {resendTimer > 0 ? `Resend in ${resendTimer}s` : 'Resend OTP'}
-                        </button>
+                      <div className="space-y-2 pt-1">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="text-slate-500">Didn&apos;t receive SMS?</span>
+                          <div className="flex items-center gap-3">
+                            <button
+                              type="button"
+                              onClick={() => setShowSmsHelp((prev) => !prev)}
+                              className="font-semibold text-slate-600 hover:text-[#17122B] cursor-pointer"
+                            >
+                              {showSmsHelp ? 'Hide checklist' : 'Why?'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={resendTimer > 0 || sendingOtp}
+                              onClick={() => void handleResendOtp()}
+                              className="font-semibold text-[#5B21B6] hover:text-[#4C1D95] disabled:text-slate-400 cursor-pointer disabled:cursor-not-allowed"
+                            >
+                              {resendTimer > 0 ? `Resend in ${resendTimer}s` : 'Resend OTP'}
+                            </button>
+                          </div>
+                        </div>
+
+                        {showSmsHelp && (
+                          <div className="rounded-xl bg-amber-50 border border-amber-200 px-3.5 py-3 text-[11px] text-amber-950 space-y-2 leading-relaxed">
+                            <p className="font-semibold">If Firebase accepted the request but no SMS arrived:</p>
+                            <ul className="list-disc pl-4 space-y-1 text-amber-900">
+                              <li>
+                                <strong>Blaze billing required:</strong> Free Spark plans cannot send live carrier SMS. Use a Firebase test phone number (no SMS is sent—enter the fixed 6-digit OTP you saved there).
+                              </li>
+                              <li>
+                                <strong>SMS region policy:</strong> Ensure India (+91) is allowed in Authentication → Settings.
+                              </li>
+                              <li>
+                                <strong>Authorized domains:</strong> Confirm <span className="font-mono">{window.location.hostname}</span> is added.
+                              </li>
+                            </ul>
+                            <div className="flex flex-wrap gap-2 pt-0.5">
+                              <a
+                                href={`https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/settings`}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 font-semibold text-amber-950 underline"
+                              >
+                                Open Auth Settings
+                                <ExternalLink className="h-3 w-3" />
+                              </a>
+                              <a
+                                href={`https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/providers`}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 font-semibold text-amber-950 underline"
+                              >
+                                Test Numbers
+                                <ExternalLink className="h-3 w-3" />
+                              </a>
+                            </div>
+                          </div>
+                        )}
                       </div>
                     </form>
                   )}
 
-                  {/* Invisible reCAPTCHA mount point required by Firebase Phone Auth */}
-                  <div id={RECAPTCHA_CONTAINER_ID} />
+                  {/* reCAPTCHA mount point required by Firebase Phone Auth */}
+                  <div
+                    id={RECAPTCHA_CONTAINER_ID}
+                    className={recaptchaMode === 'normal' ? 'mt-3 flex justify-center overflow-x-auto' : ''}
+                  />
                 </div>
               ) : (
                 <div className="mt-5 space-y-4">

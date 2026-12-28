@@ -100,7 +100,11 @@ interface WalletContextValue {
   fatalError: Error | null;
   retryConnection: () => Promise<void>;
   signInWithGoogle: () => Promise<void>;
-  sendPhoneOtp: (e164Phone: string, containerId: string) => Promise<void>;
+  sendPhoneOtp: (
+    e164Phone: string,
+    containerId: string,
+    recaptchaSize?: 'invisible' | 'normal',
+  ) => Promise<void>;
   verifyPhoneOtp: (otp: string) => Promise<void>;
   resetPhoneOtp: () => void;
   phoneOtpSentTo: string | null;
@@ -601,24 +605,38 @@ export function WalletProvider({ children }: { children: ReactNode }) {
       case 'auth/code-expired':
         return 'This OTP has expired. Tap Resend OTP to receive a new SMS.';
       case 'auth/captcha-check-failed':
-        return 'Security verification (reCAPTCHA) failed. Please retry in a moment.';
+        return 'Security verification (reCAPTCHA) failed. Try switching to checkbox reCAPTCHA below, or retry in a moment.';
+      case 'auth/invalid-app-credential':
+      case 'auth/app-not-authorized':
+        return `Firebase rejected the app verification token for "${window.location.hostname}". Confirm this domain is listed in Firebase Console → Authentication → Settings → Authorized domains, then retry with checkbox reCAPTCHA.`;
+      case 'auth/internal-error':
+        return `Firebase returned an internal error while sending SMS for project "${projectId}". Verify Blaze billing is enabled for live SMS (or use a Firebase test phone number), India (+91) is allowed in SMS region policy, and try checkbox reCAPTCHA.`;
       case 'auth/missing-phone-number':
         return 'Please enter your mobile number first.';
       case 'auth/network-request-failed':
         return 'Network error while sending OTP. Check your connection and try again.';
-      default:
-        return error instanceof Error ? error.message : 'Could not complete mobile OTP verification.';
+      case 'auth/recaptcha-timeout':
+        return 'Security verification (reCAPTCHA) timed out. Switch to checkbox reCAPTCHA below and try again.';
+      default: {
+        const cleanDetail = rawMsg.replace(/^Firebase:\s*/i, '').trim();
+        return cleanDetail || 'Could not complete mobile OTP verification.';
+      }
     }
   };
 
   const sendPhoneOtp = useCallback(
-    async (e164Phone: string, containerId: string): Promise<void> => {
+    async (
+      e164Phone: string,
+      containerId: string,
+      recaptchaSize: 'invisible' | 'normal' = 'invisible',
+    ): Promise<void> => {
       const cleaned = e164Phone.replace(/[^\d+]/g, '');
       if (!/^\+[1-9]\d{7,14}$/.test(cleaned)) {
         throw new Error('Enter a valid mobile number (with country code).');
       }
       setSendingOtp(true);
       recaptchaHostIdRef.current = containerId;
+      let timeoutId: number | undefined;
       try {
         // Always destroy any previous verifier and mount into a brand-new DOM node
         // so grecaptcha never reports "reCAPTCHA has already been rendered in this element".
@@ -631,18 +649,42 @@ export function WalletProvider({ children }: { children: ReactNode }) {
         const freshWidgetEl = document.createElement('div');
         hostEl.appendChild(freshWidgetEl);
 
+        auth.useDeviceLanguage();
         const verifier = new RecaptchaVerifier(auth, freshWidgetEl, {
-          size: 'invisible',
+          size: recaptchaSize,
+          'expired-callback': () => {
+            clearRecaptcha();
+          },
         });
         recaptchaVerifierRef.current = verifier;
-        const result = await signInWithPhoneNumber(auth, cleaned, verifier);
+
+        if (recaptchaSize === 'normal') {
+          await verifier.render();
+        }
+
+        const timeoutMs = recaptchaSize === 'normal' ? 90000 : 25000;
+        const result = await Promise.race([
+          signInWithPhoneNumber(auth, cleaned, verifier),
+          new Promise<never>((_, reject) => {
+            timeoutId = window.setTimeout(() => {
+              const timeoutErr = Object.assign(new Error('reCAPTCHA verification timed out.'), {
+                code: 'auth/recaptcha-timeout',
+              });
+              reject(timeoutErr);
+            }, timeoutMs);
+          }),
+        ]);
         confirmationResultRef.current = result;
         setPhoneOtpSentTo(cleaned);
-        showToast(`SMS OTP sent to ${cleaned}`, 'success');
+        showToast(`OTP request accepted for ${cleaned}`, 'success');
       } catch (error) {
+        console.warn('Phone Auth send error:', error);
         clearRecaptcha();
         throw new Error(formatPhoneAuthError(error));
       } finally {
+        if (timeoutId !== undefined) {
+          window.clearTimeout(timeoutId);
+        }
         setSendingOtp(false);
       }
     },
