@@ -9,17 +9,32 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { ArrowDownLeft, ArrowUpRight, Download, Search } from 'lucide-react';
+import { ArrowDownLeft, ArrowUpRight, Download, HardDrive, Loader2, Search, X } from 'lucide-react';
 import { useWallet } from '../context/WalletContext';
 import { CATEGORY_LABELS } from '../lib/constants';
+import {
+  DriveAuthError,
+  ensureNavaPayFolder,
+  NAVAPAY_FOLDER_NAME,
+  uploadTextFileToDrive,
+} from '../lib/googleDrive';
 import { formatINR } from '../lib/validation';
 
 const CHART_COLORS = ['#5B21B6', '#7C3AED', '#0EA5E9', '#059669', '#D97706', '#64748B'];
 
 export function HistoryView() {
-  const { transactions, openReceipt, showToast } = useWallet();
+  const {
+    transactions,
+    openReceipt,
+    showToast,
+    connectGoogleDrive,
+    getActiveDriveToken,
+    invalidateDriveToken,
+  } = useWallet();
   const [search, setSearch] = useState('');
   const [direction, setDirection] = useState<'all' | 'debit' | 'credit'>('all');
+  const [confirmSaveDrive, setConfirmSaveDrive] = useState(false);
+  const [savingToDrive, setSavingToDrive] = useState(false);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -57,11 +72,7 @@ export function HistoryView() {
       .slice(0, 6);
   }, [transactions]);
 
-  const handleExportCsv = () => {
-    if (filtered.length === 0) {
-      showToast('No transactions to export', 'info');
-      return;
-    }
+  const buildCsvString = () => {
     const header = ['Date', 'Title', 'Counterparty', 'Category', 'Direction', 'Amount (INR)', 'Cashback', 'Method', 'UTR', 'Status'];
     const rows = filtered.map((tx) => [
       tx.createdAt?.toDate ? tx.createdAt.toDate().toISOString() : new Date().toISOString(),
@@ -75,9 +86,17 @@ export function HistoryView() {
       tx.utr,
       tx.status,
     ]);
-    const csv = [header, ...rows]
+    return [header, ...rows]
       .map((r) => r.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(','))
       .join('\n');
+  };
+
+  const handleExportCsv = () => {
+    if (filtered.length === 0) {
+      showToast('No transactions to export', 'info');
+      return;
+    }
+    const csv = buildCsvString();
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -86,6 +105,36 @@ export function HistoryView() {
     link.click();
     URL.revokeObjectURL(url);
     showToast('Statement exported as CSV', 'success');
+  };
+
+  const handleConfirmSaveToDrive = async () => {
+    setConfirmSaveDrive(false);
+    if (filtered.length === 0) {
+      showToast('No transactions to save', 'info');
+      return;
+    }
+    setSavingToDrive(true);
+    try {
+      const token = getActiveDriveToken() || (await connectGoogleDrive());
+      if (!token) return;
+      const folderId = await ensureNavaPayFolder(token);
+      const stamp = new Date().toISOString().slice(0, 10);
+      const filename = `NavaPay-Statement-${stamp}.csv`;
+      await uploadTextFileToDrive(token, {
+        name: filename,
+        mimeType: 'text/csv',
+        content: buildCsvString(),
+        folderId,
+      });
+      showToast(`Saved "${filename}" to ${NAVAPAY_FOLDER_NAME}`, 'success');
+    } catch (err) {
+      if (err instanceof DriveAuthError) {
+        invalidateDriveToken();
+      }
+      showToast(err instanceof Error ? err.message : 'Could not save to Google Drive.', 'error');
+    } finally {
+      setSavingToDrive(false);
+    }
   };
 
   return (
@@ -97,14 +146,29 @@ export function HistoryView() {
             Search receipts by merchant or UTR, review spending, and download statements.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={handleExportCsv}
-          className="h-10 px-4 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-[#17122B] hover:bg-slate-50 transition-colors flex items-center gap-1.5 cursor-pointer self-start sm:self-auto whitespace-nowrap"
-        >
-          <Download className="h-4 w-4" />
-          Export CSV
-        </button>
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+          <button
+            type="button"
+            disabled={savingToDrive || filtered.length === 0}
+            onClick={() => setConfirmSaveDrive(true)}
+            className="h-10 px-4 rounded-xl border border-[#5B21B6]/25 bg-[#F5F3FF] text-xs font-semibold text-[#4C1D95] hover:bg-[#EDE9FE] disabled:opacity-50 transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+          >
+            {savingToDrive ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <HardDrive className="h-4 w-4" />
+            )}
+            Save to Drive
+          </button>
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            className="h-10 px-4 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-[#17122B] hover:bg-slate-50 transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+          >
+            <Download className="h-4 w-4" />
+            Export CSV
+          </button>
+        </div>
       </div>
 
       {/* Summary Row */}
@@ -263,6 +327,51 @@ export function HistoryView() {
           </div>
         )}
       </section>
+
+      {confirmSaveDrive && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#17122B]/55 backdrop-blur-xs p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Save statement to Google Drive"
+        >
+          <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 p-6 shadow-xl space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <h3 className="font-display text-lg font-bold text-[#17122B]">
+                Save statement to Google Drive?
+              </h3>
+              <button
+                type="button"
+                onClick={() => setConfirmSaveDrive(false)}
+                className="h-8 w-8 rounded-lg flex items-center justify-center text-slate-500 hover:bg-slate-100 cursor-pointer"
+                aria-label="Close"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="text-sm text-slate-600 leading-relaxed">
+              This will save <strong>{filtered.length}</strong> filtered transaction(s) as a CSV file inside your Google Drive folder{' '}
+              <strong>{NAVAPAY_FOLDER_NAME}</strong>.
+            </p>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setConfirmSaveDrive(false)}
+                className="h-10 px-4 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleConfirmSaveToDrive()}
+                className="h-10 px-4 rounded-xl bg-[#5B21B6] text-white text-xs font-semibold hover:bg-[#4C1D95] cursor-pointer"
+              >
+                Confirm &amp; save
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -1,10 +1,31 @@
-import { CheckCircle2, Copy, Printer, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { CheckCircle2, Copy, HardDrive, Loader2, Printer, X } from 'lucide-react';
 import { useWallet } from '../../context/WalletContext';
 import { CATEGORY_LABELS } from '../../lib/constants';
+import {
+  DriveAuthError,
+  ensureNavaPayFolder,
+  NAVAPAY_FOLDER_NAME,
+  uploadTextFileToDrive,
+} from '../../lib/googleDrive';
 import { formatINR } from '../../lib/validation';
 
 export function ReceiptModal() {
-  const { selectedReceipt, openReceipt, showToast } = useWallet();
+  const {
+    selectedReceipt,
+    openReceipt,
+    showToast,
+    connectGoogleDrive,
+    getActiveDriveToken,
+    invalidateDriveToken,
+  } = useWallet();
+  const [confirmSave, setConfirmSave] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    setConfirmSave(false);
+  }, [selectedReceipt?.id]);
+
   if (!selectedReceipt) return null;
 
   const tx = selectedReceipt;
@@ -30,6 +51,49 @@ export function ReceiptModal() {
       showToast('UTR reference copied', 'info');
     } catch {
       showToast(`UTR: ${tx.utr}`, 'info');
+    }
+  };
+
+  const handleConfirmSaveReceipt = async () => {
+    setConfirmSave(false);
+    setSaving(true);
+    try {
+      const token = getActiveDriveToken() || (await connectGoogleDrive());
+      if (!token) return;
+      const folderId = await ensureNavaPayFolder(token);
+      const content = [
+        'NavaPay Transaction Receipt',
+        '---------------------------',
+        `Title: ${tx.title}`,
+        `Status: ${tx.status}`,
+        `Category: ${CATEGORY_LABELS[tx.category] || tx.category}`,
+        `Date: ${dateLabel}`,
+        `Amount: ${tx.direction === 'credit' ? '+' : '-'}${formatINR(tx.amount)}`,
+        `Counterparty: ${tx.counterparty}`,
+        tx.upiId ? `UPI / Ref: ${tx.upiId}` : null,
+        `Paid via: ${tx.paymentMethod}`,
+        `UTR: ${tx.utr}`,
+        tx.cashback > 0 ? `Cashback: ${formatINR(tx.cashback)}` : null,
+        tx.note ? `Note: ${tx.note}` : null,
+      ]
+        .filter(Boolean)
+        .join('\n');
+      const safeUtr = tx.utr.replace(/[^a-zA-Z0-9_-]/g, '');
+      const name = `NavaPay-Receipt-${safeUtr || tx.id}.txt`;
+      await uploadTextFileToDrive(token, {
+        name,
+        mimeType: 'text/plain',
+        content,
+        folderId,
+      });
+      showToast(`Saved receipt to ${NAVAPAY_FOLDER_NAME}`, 'success');
+    } catch (err) {
+      if (err instanceof DriveAuthError) {
+        invalidateDriveToken();
+      }
+      showToast(err instanceof Error ? err.message : 'Could not save receipt to Drive.', 'error');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -116,23 +180,56 @@ export function ReceiptModal() {
             )}
           </dl>
 
-          <div className="grid grid-cols-2 gap-3 pt-2">
-            <button
-              type="button"
-              onClick={() => window.print()}
-              className="h-11 rounded-xl border border-slate-200 text-sm font-semibold text-[#17122B] hover:bg-slate-50 transition-colors flex items-center justify-center gap-2 cursor-pointer"
-            >
-              <Printer className="h-4 w-4" />
-              Print
-            </button>
-            <button
-              type="button"
-              onClick={() => openReceipt(null)}
-              className="h-11 rounded-xl bg-[#5B21B6] text-white text-sm font-semibold hover:bg-[#4C1D95] transition-colors cursor-pointer"
-            >
-              Close
-            </button>
-          </div>
+          {confirmSave ? (
+            <div className="rounded-xl bg-[#F5F3FF] border border-violet-200 p-3.5 space-y-3">
+              <p className="text-xs text-[#17122B] leading-relaxed">
+                Save this receipt to your Google Drive folder <strong>{NAVAPAY_FOLDER_NAME}</strong>?
+              </p>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmSave(false)}
+                  className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleConfirmSaveReceipt()}
+                  className="h-9 px-3 rounded-lg bg-[#5B21B6] text-white text-xs font-semibold hover:bg-[#4C1D95] cursor-pointer"
+                >
+                  Confirm &amp; save
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="grid grid-cols-3 gap-2.5 pt-2">
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => setConfirmSave(true)}
+                className="h-11 rounded-xl border border-[#5B21B6]/25 bg-[#F5F3FF] text-xs font-semibold text-[#4C1D95] hover:bg-[#EDE9FE] disabled:opacity-50 transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <HardDrive className="h-4 w-4" />}
+                Drive
+              </button>
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="h-11 rounded-xl border border-slate-200 text-xs font-semibold text-[#17122B] hover:bg-slate-50 transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Printer className="h-4 w-4" />
+                Print
+              </button>
+              <button
+                type="button"
+                onClick={() => openReceipt(null)}
+                className="h-11 rounded-xl bg-[#5B21B6] text-white text-xs font-semibold hover:bg-[#4C1D95] transition-colors cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+          )}
         </div>
       </div>
     </div>

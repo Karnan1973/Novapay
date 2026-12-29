@@ -1,6 +1,6 @@
 import type { Timestamp } from 'firebase/firestore';
 
-export type AppView = 'home' | 'transfer' | 'bills' | 'history' | 'wallet';
+export type AppView = 'home' | 'transfer' | 'bills' | 'history' | 'wallet' | 'drive';
 
 export type TransferTab = 'mobile' | 'upi' | 'bank' | 'self';
 

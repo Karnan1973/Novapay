@@ -2,6 +2,7 @@ import { useState, type ReactNode } from 'react';
 import {
   ArrowLeftRight,
   Clock,
+  HardDrive,
   Home,
   LogOut,
   QrCode,
@@ -43,7 +44,9 @@ export function AppShell({ activeView, onNavigate, children }: AppShellProps) {
           ? 'Recharge & Bills'
           : activeView === 'history'
             ? 'Transaction History'
-            : 'Wallet & Banks';
+            : activeView === 'drive'
+              ? 'Google Drive'
+              : 'Wallet & Banks';
 
   return (
     <div className="min-h-screen bg-[#F5F6FA] text-[#17122B] flex">
@@ -95,6 +98,20 @@ export function AppShell({ activeView, onNavigate, children }: AppShellProps) {
             >
               <QrCode className="h-4.5 w-4.5 text-slate-500" />
               My QR Code
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('drive')}
+              className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                activeView === 'drive'
+                  ? 'bg-[#F5F3FF] text-[#4C1D95]'
+                  : 'text-slate-600 hover:bg-slate-50 hover:text-[#17122B]'
+              }`}
+            >
+              <HardDrive
+                className={`h-4.5 w-4.5 ${activeView === 'drive' ? 'text-[#5B21B6]' : 'text-slate-500'}`}
+              />
+              Google Drive
             </button>
           </div>
         </nav>
@@ -156,6 +173,18 @@ export function AppShell({ activeView, onNavigate, children }: AppShellProps) {
             >
               <ScanLine className="h-3.5 w-3.5" />
               <span>Scan &amp; Pay</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('drive')}
+              className={`lg:hidden h-9 w-9 rounded-xl border flex items-center justify-center cursor-pointer ${
+                activeView === 'drive'
+                  ? 'border-[#5B21B6] bg-[#F5F3FF] text-[#5B21B6]'
+                  : 'border-slate-200 text-slate-700 hover:bg-slate-50'
+              }`}
+              aria-label="Google Drive"
+            >
+              <HardDrive className="h-4 w-4" />
             </button>
             <button
               type="button"

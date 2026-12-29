@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { AppShell } from './components/AppShell';
 import { AuthView } from './components/AuthView';
 import { BillsView } from './components/BillsView';
+import { DriveView } from './components/DriveView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { HistoryView } from './components/HistoryView';
 import { HomeView } from './components/HomeView';
@@ -96,6 +97,8 @@ function NavaPayRouter() {
             onOpenLinkDebitCard={(mode) => setDebitCardMode(mode)}
           />
         )}
+
+        {activeView === 'drive' && <DriveView />}
       </AppShell>
 
       <PaymentSheet />

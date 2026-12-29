@@ -8,8 +8,12 @@ import {
   useState,
   type ReactNode,
 } from 'react';
+import { FirebaseError } from 'firebase/app';
 import {
+  GoogleAuthProvider,
+  linkWithPopup,
   onAuthStateChanged,
+  reauthenticateWithPopup,
   RecaptchaVerifier,
   signInWithPhoneNumber,
   signInWithPopup,
@@ -34,12 +38,15 @@ import {
 import firebaseConfig from '../../firebase-applet-config.json';
 import {
   auth,
+  clearDriveAccessToken,
   db,
+  getDriveAccessToken,
   googleProvider,
   handleFirestoreError,
   isFirestoreOfflineError,
   OperationType,
   reconnectFirestore,
+  setDriveAccessToken,
 } from '../lib/firebase';
 import { resolveIfscDetails } from '../lib/constants';
 import { seedStarterWorkspace } from '../lib/seedData';
@@ -100,6 +107,12 @@ interface WalletContextValue {
   fatalError: Error | null;
   retryConnection: () => Promise<void>;
   signInWithGoogle: () => Promise<void>;
+  driveConnected: boolean;
+  driveConnecting: boolean;
+  connectGoogleDrive: () => Promise<string | null>;
+  disconnectGoogleDrive: () => void;
+  invalidateDriveToken: () => void;
+  getActiveDriveToken: () => string | null;
   sendPhoneOtp: (
     e164Phone: string,
     containerId: string,
@@ -208,6 +221,8 @@ export function WalletProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
+  const [driveConnected, setDriveConnected] = useState(false);
+  const [driveConnecting, setDriveConnecting] = useState(false);
   const [dataLoading, setDataLoading] = useState(false);
   const [isSeeding, setIsSeeding] = useState(false);
   const [isOffline, setIsOffline] = useState(
@@ -366,6 +381,8 @@ export function WalletProvider({ children }: { children: ReactNode }) {
           setDataLoading(false);
         }
       } else {
+        clearDriveAccessToken();
+        setDriveConnected(false);
         profileEnsuredUidRef.current = null;
         setProfile(null);
         setBankAccounts([]);
@@ -717,10 +734,102 @@ export function WalletProvider({ children }: { children: ReactNode }) {
     [clearRecaptcha, showToast],
   );
 
+  const invalidateDriveToken = useCallback(() => {
+    clearDriveAccessToken();
+    setDriveConnected(false);
+  }, []);
+
+  const disconnectGoogleDrive = useCallback(() => {
+    clearDriveAccessToken();
+    setDriveConnected(false);
+    showToast('Google Drive disconnected for this session', 'info');
+  }, [showToast]);
+
+  const getActiveDriveToken = useCallback(() => getDriveAccessToken(), []);
+
+  const connectGoogleDrive = useCallback(async (): Promise<string | null> => {
+    setDriveConnecting(true);
+    try {
+      const currentUser = auth.currentUser;
+      const hasGoogleProvider =
+        currentUser?.providerData?.some((p) => p.providerId === 'google.com') ?? false;
+      let accessToken: string | null = null;
+
+      if (currentUser && !hasGoogleProvider) {
+        try {
+          const result = await linkWithPopup(currentUser, googleProvider);
+          accessToken = GoogleAuthProvider.credentialFromResult(result)?.accessToken ?? null;
+        } catch (linkErr) {
+          const code =
+            typeof linkErr === 'object' && linkErr !== null && 'code' in linkErr
+              ? String((linkErr as { code?: unknown }).code)
+              : '';
+          if (code === 'auth/credential-already-in-use') {
+            accessToken =
+              GoogleAuthProvider.credentialFromError(linkErr as FirebaseError)?.accessToken ?? null;
+          } else if (code === 'auth/provider-already-linked') {
+            const result = await reauthenticateWithPopup(currentUser, googleProvider);
+            accessToken = GoogleAuthProvider.credentialFromResult(result)?.accessToken ?? null;
+          } else {
+            throw linkErr;
+          }
+        }
+      } else if (currentUser && hasGoogleProvider) {
+        try {
+          const result = await reauthenticateWithPopup(currentUser, googleProvider);
+          accessToken = GoogleAuthProvider.credentialFromResult(result)?.accessToken ?? null;
+        } catch (reauthErr) {
+          const code =
+            typeof reauthErr === 'object' && reauthErr !== null && 'code' in reauthErr
+              ? String((reauthErr as { code?: unknown }).code)
+              : '';
+          if (code === 'auth/user-mismatch') {
+            const result = await signInWithPopup(auth, googleProvider);
+            accessToken = GoogleAuthProvider.credentialFromResult(result)?.accessToken ?? null;
+          } else {
+            throw reauthErr;
+          }
+        }
+      } else {
+        const result = await signInWithPopup(auth, googleProvider);
+        accessToken = GoogleAuthProvider.credentialFromResult(result)?.accessToken ?? null;
+      }
+
+      if (!accessToken) {
+        throw new Error('Google did not return a Drive access token. Please allow Drive permission and try again.');
+      }
+      setDriveAccessToken(accessToken);
+      setDriveConnected(true);
+      showToast('Google Drive connected', 'success');
+      return accessToken;
+    } catch (error) {
+      const code =
+        typeof error === 'object' && error !== null && 'code' in error
+          ? String((error as { code?: unknown }).code)
+          : '';
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        return null;
+      }
+      const msg =
+        error instanceof Error
+          ? error.message
+          : 'Could not connect Google Drive. Please allow popups and retry.';
+      showToast(msg, 'error');
+      return null;
+    } finally {
+      setDriveConnecting(false);
+    }
+  }, [showToast]);
+
   const signInWithGoogle = useCallback(async () => {
     setSigningIn(true);
     try {
-      await signInWithPopup(auth, googleProvider);
+      const result = await signInWithPopup(auth, googleProvider);
+      const token = GoogleAuthProvider.credentialFromResult(result)?.accessToken ?? null;
+      if (token) {
+        setDriveAccessToken(token);
+        setDriveConnected(true);
+      }
       showToast('Signed in to NavaPay', 'success');
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Sign-in cancelled or failed.';
@@ -733,6 +842,8 @@ export function WalletProvider({ children }: { children: ReactNode }) {
   }, [showToast]);
 
   const logout = useCallback(async () => {
+    clearDriveAccessToken();
+    setDriveConnected(false);
     await signOut(auth);
     resetPhoneOtp();
     setFatalError(null);
@@ -1644,6 +1755,12 @@ export function WalletProvider({ children }: { children: ReactNode }) {
       fatalError,
       retryConnection,
       signInWithGoogle,
+      driveConnected,
+      driveConnecting,
+      connectGoogleDrive,
+      disconnectGoogleDrive,
+      invalidateDriveToken,
+      getActiveDriveToken,
       sendPhoneOtp,
       verifyPhoneOtp,
       resetPhoneOtp,
@@ -1702,6 +1819,12 @@ export function WalletProvider({ children }: { children: ReactNode }) {
       fatalError,
       retryConnection,
       signInWithGoogle,
+      driveConnected,
+      driveConnecting,
+      connectGoogleDrive,
+      disconnectGoogleDrive,
+      invalidateDriveToken,
+      getActiveDriveToken,
       sendPhoneOtp,
       verifyPhoneOtp,
       resetPhoneOtp,
